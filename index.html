@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>NYC Jazz District – 3D Night City</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      height: 100%;
+      background: #020617;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      background: radial-gradient(circle at top, rgba(15,23,42,0.96), rgba(2,6,23,0.98));
+      color: #e5e7eb;
+      z-index: 10;
+      text-align: center;
+      padding: 20px;
+    }
+    #overlay h1 {
+      font-size: 2rem;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+    #overlay p {
+      margin: 4px 0;
+      opacity: 0.86;
+      font-size: 0.94rem;
+    }
+    #overlay button {
+      margin-top: 20px;
+      border: none;
+      padding: 10px 24px;
+      border-radius: 999px;
+      font-size: 0.95rem;
+      background: linear-gradient(135deg, #3b82f6, #22c55e);
+      color: #020617;
+      cursor: pointer;
+      font-weight: 600;
+      box-shadow: 0 18px 45px rgba(15,23,42,0.9);
+    }
+    #overlay button:hover {
+      filter: brightness(1.05);
+      transform: translateY(-1px);
+    }
+    #hud {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: rgba(15,23,42,0.78);
+      color: #e5e7eb;
+      font-size: 0.78rem;
+      line-height: 1.5;
+      pointer-events: none;
+      z-index: 2;
+      max-width: 320px;
+    }
+    #hud strong {
+      display: block;
+      text-transform: uppercase;
+      letter-spacing: 0.13em;
+      font-size: 0.7rem;
+      opacity: 0.9;
+      margin-bottom: 4px;
+    }
+    #crosshair {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 12px;
+      height: 12px;
+      margin-left: -6px;
+      margin-top: -6px;
+      pointer-events: none;
+      z-index: 1;
+      opacity: 0.45;
+    }
+    #crosshair::before,
+    #crosshair::after {
+      content: "";
+      position: absolute;
+      background: #f9fafb;
+      border-radius: 999px;
+    }
+    #crosshair::before {
+      left: 50%;
+      top: 2px;
+      width: 2px;
+      height: 8px;
+      transform: translateX(-50%);
+    }
+    #crosshair::after {
+      top: 50%;
+      left: 2px;
+      width: 8px;
+      height: 2px;
+      transform: translateY(-50%);
+    }
+  </style>
+</head>
+<body>
+<div id="overlay">
+  <h1>NYC JAZZ DISTRICT</h1>
+  <p>3D-Straßenschlucht im Stil von New York – Nacht, Neon, Hochhäuser, Traffic.</p>
+  <p>Steuerung: <b>WASD</b> = laufen · Maus = umsehen · <b>Shift</b> = Sprint · <b>Space</b> = kleiner Sprung</p>
+  <p>Magenta = Jazz Club · Orange = Bar · Cyan = Diner · Weiße Lichtstreifen = Autos.</p>
+  <button id="startButton">In die Nacht eintauchen</button>
+</div>
+
+<div id="hud">
+  <strong>NYC Jazz District</strong>
+  WASD: Bewegung · Maus: Blickrichtung · Shift: Sprint · Space: Hopser<br>
+  Bleib auf den Gehwegen oder lauf die Avenue entlang und schau dir die Neon-Venues an.
+</div>
+
+<div id="crosshair"></div>
+
+<!-- Three.js + PointerLock + Postprocessing (globales THREE-Objekt) -->
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+<script src="https://unpkg.com/three@0.160.0/examples/js/controls/PointerLockControls.js"></script>
+<script src="https://unpkg.com/three@0.160.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://unpkg.com/three@0.160.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://unpkg.com/three@0.160.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+<script>
+  let camera, scene, renderer, controls;
+  let composer;
+  let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+  let isSprinting = false;
+  let canJump = false;
+  const velocity = new THREE.Vector3();
+  const direction = new THREE.Vector3();
+  let prevTime = performance.now();
+
+  const worldBounds = {
+    minX: -60,
+    maxX:  60,
+    minZ: -120,
+    maxZ:  60
+  };
+
+  const cars = [];
+
+  init();
+  animate();
+
+  function init() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x020617);
+    scene.fog = new THREE.FogExp2(0x020617, 0.015);
+
+    camera = new THREE.PerspectiveCamera(
+      75,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      500
+    );
+    camera.position.set(0, 1.7, 20);
+
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.2;
+    document.body.appendChild(renderer.domElement);
+
+    // Himmelskuppel (leicht aufgehellter Smog-Nachthimmel)
+    const skyGeo = new THREE.SphereGeometry(300, 32, 32);
+    const skyMat = new THREE.MeshBasicMaterial({
+      color: 0x020617,
+      side: THREE.BackSide
+    });
+    const sky = new THREE.Mesh(skyGeo, skyMat);
+    scene.add(sky);
+
+    // Licht
+    const hemiLight = new THREE.HemisphereLight(0x445566, 0x02030a, 0.9);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.45);
+    dirLight.position.set(40, 60, -30);
+    scene.add(dirLight);
+
+    // Skyline-Neon in der Ferne
+    const skylineColors = [0x3b82f6, 0xf97316, 0x22c55e, 0xa855f7];
+    for (let i = 0; i < 20; i++) {
+      const c = skylineColors[i % skylineColors.length];
+      const pl = new THREE.PointLight(c, 0.5, 80);
+      pl.position.set(
+        -90 + Math.random() * 180,
+        15 + Math.random() * 30,
+        -120 + Math.random() * 80
+      );
+      scene.add(pl);
+    }
+
+    // Straßenboden
+    const streetMat = new THREE.MeshStandardMaterial({
+      color: 0x111827,
+      roughness: 0.95,
+      metalness: 0.05
+    });
+    const street = new THREE.Mesh(
+      new THREE.PlaneGeometry(220, 260),
+      streetMat
+    );
+    street.rotation.x = -Math.PI / 2;
+    street.position.y = 0;
+    scene.add(street);
+
+    // Gehwege
+    const sidewalkMat = new THREE.MeshStandardMaterial({
+      color: 0x1f2937,
+      roughness: 0.9
+    });
+    function addSidewalk(x, z, w, d) {
+      const s = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 0.25, d),
+        sidewalkMat
+      );
+      s.position.set(x, 0.125, z);
+      scene.add(s);
+    }
+    addSidewalk(-10, -30, 8, 240);
+    addSidewalk( 10, -30, 8, 240);
+    addSidewalk(-30, -30, 16, 240);
+    addSidewalk( 30, -30, 16, 240);
+
+    // Mittelstreifen Avenue
+    const laneMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    function addLaneMark(x, zStart, zEnd) {
+      const len = Math.abs(zEnd - zStart);
+      const lane = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.3, len),
+        laneMat
+      );
+      lane.rotation.x = -Math.PI / 2;
+      lane.position.set(x, 0.002, (zStart + zEnd) / 2);
+      scene.add(lane);
+    }
+    addLaneMark(0, -120, 60);
+
+    // Querstraßen (nur optische Andeutung)
+    const crossMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.9
+    });
+    for (let i = -80; i <= 40; i += 40) {
+      const cross = new THREE.Mesh(
+        new THREE.PlaneGeometry(80, 10),
+        crossMat
+      );
+      cross.rotation.x = -Math.PI / 2;
+      cross.position.set(0, 0.001, i);
+      scene.add(cross);
+    }
+
+    // Cityblocks / Hochhäuser
+    createCityGrid();
+
+    // Venues – Jazz Club / Bar / Diner
+    createVenueBuilding(-18, -10, 10, 12, 10, 0xff2bd6); // Jazz Club
+    createVenueBuilding( 18, -25, 10, 10,  8, 0xf97316); // Bar
+    createVenueBuilding( 18,   5, 10, 12,  7, 0x22d3ee); // Diner
+
+    // Straßenlaternen + Autos
+    createStreetLights();
+    createCars();
+
+    // Pointer-Lock
+    controls = new THREE.PointerLockControls(camera, document.body);
+    scene.add(controls.getObject());
+
+    const overlay = document.getElementById('overlay');
+    const startButton = document.getElementById('startButton');
+
+    startButton.addEventListener('click', function () {
+      controls.lock();
+    });
+
+    controls.addEventListener('lock', function () {
+      overlay.style.display = 'none';
+    });
+
+    controls.addEventListener('unlock', function () {
+      overlay.style.display = 'flex';
+    });
+
+    // Keyboard
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keyup', onKeyUp);
+
+    // Postprocessing: Bloom
+    const renderScene = new THREE.RenderPass(scene, camera);
+    const bloomPass = new THREE.UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      1.0, 0.4, 0.9
+    );
+    composer = new THREE.EffectComposer(renderer);
+    composer.addPass(renderScene);
+    composer.addPass(bloomPass);
+
+    window.addEventListener('resize', onWindowResize);
+  }
+
+  function createCityGrid() {
+    const baseColors = [0x020617, 0x0b1120, 0x111827, 0x0f172a];
+    const windowColors = [0xfacc15, 0x60a5fa, 0xf97316, 0x22c55e];
+    const matCache = {};
+
+    function getBuildingMaterial(base, windowColor, emissiveIntensity) {
+      const key = base + "_" + windowColor + "_" + emissiveIntensity;
+      if (matCache[key]) return matCache[key];
+      const m = new THREE.MeshStandardMaterial({
+        color: base,
+        metalness: 0.35,
+        roughness: 0.7,
+        emissive: windowColor,
+        emissiveIntensity: emissiveIntensity
+      });
+      matCache[key] = m;
+      return m;
+    }
+
+    function addTower(x, z, w, d, h, glow) {
+      const base = baseColors[Math.floor(Math.random() * baseColors.length)];
+      const wnd  = windowColors[Math.floor(Math.random() * windowColors.length)];
+      const mat  = getBuildingMaterial(base, wnd, glow ? 0.55 : 0.22);
+
+      const geo  = new THREE.BoxGeometry(w, h, d);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, h / 2, z);
+      scene.add(mesh);
+
+      // untere „dunklere“ Zone für etwas pseudo-AO
+      const baseBand = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 1.02, h * 0.15, d * 1.02),
+        new THREE.MeshStandardMaterial({
+          color: 0x020617,
+          roughness: 0.9
+        })
+      );
+      baseBand.position.set(x, (h * 0.15) / 2, z);
+      scene.add(baseBand);
+
+      // Fensterstreifen vorne
+      const stripMat = new THREE.MeshBasicMaterial({ color: wnd });
+      for (let i = 0; i < 4; i++) {
+        const strip = new THREE.Mesh(
+          new THREE.PlaneGeometry(w * 0.8, 0.4),
+          stripMat
+        );
+        strip.position.set(x, h * 0.2 + i * (h / 5), z + d / 2 + 0.01);
+        scene.add(strip);
+      }
+      // Seiten-Fenster
+      for (let i = 0; i < 3; i++) {
+        const stripL = new THREE.Mesh(
+          new THREE.PlaneGeometry(d * 0.7, 0.3),
+          stripMat
+        );
+        const stripR = stripL.clone();
+        stripL.position.set(x - w / 2 - 0.01, h * 0.25 + i * (h / 6), z);
+        stripL.rotation.y = -Math.PI / 2;
+        stripR.position.set(x + w / 2 + 0.01, h * 0.25 + i * (h / 6), z);
+        stripR.rotation.y = Math.PI / 2;
+        scene.add(stripL, stripR);
+      }
+    }
+
+    const positions = [
+      { x: -25, z: -80 }, { x: -25, z: -40 }, { x: -25, z:   0 }, { x: -25, z:  40 },
+      { x: -40, z: -80 }, { x: -40, z: -40 }, { x: -40, z:   0 }, { x: -40, z:  40 },
+      { x:  25, z: -80 }, { x:  25, z: -40 }, { x:  25, z:   0 }, { x:  25, z:  40 },
+      { x:  40, z: -80 }, { x:  40, z: -40 }, { x:  40, z:   0 }, { x:  40, z:  40 }
+    ];
+
+    for (let i = 0; i < positions.length; i++) {
+      const p = positions[i];
+      const w = 10 + Math.random() * 6;
+      const d = 10 + Math.random() * 6;
+      const h = 14 + Math.random() * 22;
+      const glow = Math.random() > 0.4;
+      addTower(p.x, p.z, w, d, h, glow);
+    }
+
+    // Hintergrund-Skyline im Nebel
+    for (let i = 0; i < 24; i++) {
+      const x = -90 + Math.random() * 180;
+      const z = -140 + Math.random() * -40;
+      const w = 6 + Math.random() * 10;
+      const d = 6 + Math.random() * 10;
+      const h = 30 + Math.random() * 35;
+      addTower(x, z, w, d, h, true);
+    }
+  }
+
+  function createVenueBuilding(x, z, w, d, h, neonColor) {
+    const facadeMat = new THREE.MeshStandardMaterial({
+      color: 0x0b1120,
+      roughness: 0.6,
+      metalness: 0.3
+    });
+    const building = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      facadeMat
+    );
+    building.position.set(x, h / 2, z);
+    scene.add(building);
+
+    const doorMat = new THREE.MeshStandardMaterial({
+      color: 0x020617,
+      roughness: 0.3,
+      metalness: 0.7,
+      emissive: neonColor,
+      emissiveIntensity: 0.8
+    });
+    const door = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.4, h * 0.5, 0.1),
+      doorMat
+    );
+    door.position.set(x, h * 0.28, z + d / 2 + 0.01);
+    scene.add(door);
+
+    const signMat = new THREE.MeshBasicMaterial({
+      color: neonColor
+    });
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(w * 0.8, 1.2),
+      signMat
+    );
+    sign.position.set(x, h * 0.75, z + d / 2 + 0.02);
+    scene.add(sign);
+
+    const pl = new THREE.PointLight(neonColor, 1.6, 26);
+    pl.position.set(x, h * 0.5, z + d / 2 + 1.5);
+    scene.add(pl);
+
+    const insideLight = new THREE.PointLight(neonColor, 0.7, 18);
+    insideLight.position.set(x, h * 0.5, z);
+    scene.add(insideLight);
+  }
+
+  function createStreetLights() {
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x9ca3af,
+      metalness: 0.8,
+      roughness: 0.3
+    });
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: 0xf9fafb,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 1.0
+    });
+
+    const offsets = [-8, 8];
+    for (let side = 0; side < offsets.length; side++) {
+      const x = offsets[side];
+      for (let i = 0; i < 7; i++) {
+        const z = -90 + i * 30;
+        const pole = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.2, 0.3, 6, 8),
+          poleMat
+        );
+        pole.position.set(x, 3, z);
+        scene.add(pole);
+
+        const lamp = new THREE.Mesh(
+          new THREE.SphereGeometry(0.6, 12, 12),
+          lampMat
+        );
+        lamp.position.set(x, 6.5, z);
+        scene.add(lamp);
+
+        const light = new THREE.PointLight(0xfbbf24, 0.9, 22);
+        light.position.set(x, 6.3, z);
+        scene.add(light);
+      }
+    }
+  }
+
+  function createCars() {
+    const carMat = new THREE.MeshStandardMaterial({
+      color: 0x111827,
+      metalness: 0.6,
+      roughness: 0.4,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.6
+    });
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    function spawnCar(direction) {
+      const zStart = direction > 0 ? -120 : 60;
+      const laneOffset = direction > 0 ? -1.5 : 1.5; // eine Seite der Avenue
+      const x = laneOffset * 3; // leicht versetzt
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(2, 1, 4),
+        carMat
+      );
+      body.position.set(x, 0.7, zStart);
+      scene.add(body);
+
+      // Lichtstreifen vorne
+      const hl = new THREE.Mesh(
+        new THREE.BoxGeometry(1.5, 0.2, 0.2),
+        headlightMat
+      );
+      hl.position.set(x, 1.0, zStart + (direction > 0 ? 2 : -2));
+      scene.add(hl);
+
+      const light = new THREE.PointLight(0xffffff, 1.1, 20);
+      light.position.set(x, 1.0, zStart + (direction > 0 ? 2.2 : -2.2));
+      scene.add(light);
+
+      cars.push({
+        body,
+        hl,
+        light,
+        dir: direction,
+        speed: 24 + Math.random() * 10
+      });
+    }
+
+    // ein paar Autos in beide Richtungen
+    for (let i = 0; i < 6; i++) {
+      spawnCar(1);
+      spawnCar(-1);
+    }
+  }
+
+  function updateCars(delta) {
+    for (let i = 0; i < cars.length; i++) {
+      const car = cars[i];
+      const dz = car.speed * delta * car.dir;
+      car.body.position.z += dz;
+      car.hl.position.z += dz;
+      car.light.position.z += dz;
+
+      if (car.dir > 0 && car.body.position.z > 70) {
+        car.body.position.z = -130;
+        car.hl.position.z = -128;
+        car.light.position.z = -127;
+      }
+      if (car.dir < 0 && car.body.position.z < -130) {
+        car.body.position.z = 70;
+        car.hl.position.z = 68;
+        car.light.position.z = 67;
+      }
+    }
+  }
+
+  function onKeyDown(event) {
+    switch (event.code) {
+      case "ArrowUp":
+      case "KeyW":
+        moveForward = true;
+        break;
+      case "ArrowLeft":
+      case "KeyA":
+        moveLeft = true;
+        break;
+      case "ArrowDown":
+      case "KeyS":
+        moveBackward = true;
+        break;
+      case "ArrowRight":
+      case "KeyD":
+        moveRight = true;
+        break;
+      case "ShiftLeft":
+      case "ShiftRight":
+        isSprinting = true;
+        break;
+      case "Space":
+        if (canJump === true) velocity.y += 5;
+        canJump = false;
+        break;
+    }
+  }
+
+  function onKeyUp(event) {
+    switch (event.code) {
+      case "ArrowUp":
+      case "KeyW":
+        moveForward = false;
+        break;
+      case "ArrowLeft":
+      case "KeyA":
+        moveLeft = false;
+        break;
+      case "ArrowDown":
+      case "KeyS":
+        moveBackward = false;
+        break;
+      case "ArrowRight":
+      case "KeyD":
+        moveRight = false;
+        break;
+      case "ShiftLeft":
+      case "ShiftRight":
+        isSprinting = false;
+        break;
+    }
+  }
+
+  function onWindowResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    if (composer) {
+      composer.setSize(window.innerWidth, window.innerHeight);
+    }
+  }
+
+  function clampPlayerToBounds() {
+    const obj = controls.getObject();
+    const pos = obj.position;
+
+    if (pos.x < worldBounds.minX) pos.x = worldBounds.minX;
+    if (pos.x > worldBounds.maxX) pos.x = worldBounds.maxX;
+    if (pos.z < worldBounds.minZ) pos.z = worldBounds.minZ;
+    if (pos.z > worldBounds.maxZ) pos.z = worldBounds.maxZ;
+
+    if (pos.y < 1.0) {
+      velocity.y = 0;
+      pos.y = 1.0;
+      canJump = true;
+    }
+  }
+
+  function animate() {
+    requestAnimationFrame(animate);
+
+    const time = performance.now();
+    const delta = (time - prevTime) / 1000;
+
+    if (controls && controls.isLocked === true) {
+      const baseSpeed = 20;
+      const sprintFactor = isSprinting ? 1.9 : 1.0;
+
+      velocity.x -= velocity.x * 8.0 * delta;
+      velocity.z -= velocity.z * 8.0 * delta;
+      velocity.y -= 9.8 * 4.0 * delta;
+
+      direction.z = Number(moveForward) - Number(moveBackward);
+      direction.x = Number(moveRight) - Number(moveLeft);
+      direction.normalize();
+
+      if (moveForward || moveBackward) {
+        velocity.z -= direction.z * baseSpeed * sprintFactor * delta;
+      }
+      if (moveLeft || moveRight) {
+        velocity.x -= direction.x * baseSpeed * sprintFactor * delta;
+      }
+
+      controls.moveRight(-velocity.x * delta);
+      controls.moveForward(-velocity.z * delta);
+
+      const obj = controls.getObject();
+      obj.position.y += velocity.y * delta;
+
+      clampPlayerToBounds();
+    }
+
+    updateCars(delta);
+
+    prevTime = time;
+    if (composer) {
+      composer.render();
+    } else {
+      renderer.render(scene, camera);
+    }
+  }
+</script>
+</body>
+</html>
